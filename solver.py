@@ -180,56 +180,29 @@ def count_specials(g):
 
 
 def decide(g, gauge=None, fever=False, fever_left=0, moves_left=None):
-    """최선의 수 + 이유
-    gauge: 0~50 (모르면 None), fever: 지금 피버인지, fever_left: 피버 남은 횟수,
-    moves_left: 이 판에 남은 이동 횟수 (모르면 None)
-    돌려주는 값: (행동, 터지는 수, 쓴 아이템 수, 이유) 또는 None"""
+    """최선의 수 (사용자가 정한 순서)
+    1) 이번 수에 가장 많이 지우는 수
+    2) 같으면 아이템을 안 쓰는(덜 쓰는) 수
+    3) 그것도 같으면 다음 한 수에 더 많이 지울 수 있는 수
+    돌려주는 값: (행동, 지우는 수, 쓴 아이템 수, 이유) 또는 None"""
     cand = moves(g)
     if not cand:
         return None
     M = moves_left if moves_left is not None else 99
-    if fever and fever_left <= 0:
-        fever_left = FEVER_MOVES
-    if not fever:
-        fever_left = 0
-    S = count_specials(g)
-
-    # 1) 아이템을 얼마나 아낄지
-    if fever_left > 0:
-        penalty, why = 0, '피버(5배): 아이템 사용'
-    else:
-        if gauge is None:
-            need = None
-            reachable = M > 3
-            ahead = FEVER_MOVES if reachable else 0
-        else:
-            need = max(1, math.ceil((GAUGE_MAX - gauge) / AVG_CLEAR))
-            reachable = need < M
-            ahead = min(FEVER_MOVES, M - need) if reachable else 0
-        if not reachable:
-            penalty, why = 0, '남은 횟수 안에 피버가 안 와요: 아이템 사용'
-        elif S > ahead:
-            penalty, why = EXCESS_PENALTY, f'아이템 {S}개 > 피버 때 쓸 수 있는 {ahead}번: 남는 아이템은 사용'
-        else:
-            penalty, why = SAVE_PENALTY, '아이템은 피버 때까지 아낌'
-
-    # 2) 어떤 수가 좋은지 (점수 높은 순으로 전부 정렬)
-    depth = max(1, min(3, M))
-    # 이번 수로 게이지가 찰 수 있을 때만 3수 합계로 비교 (다음 수부터 5배)
-    # 그 밖에는: 이번 수 점수가 1순위, 같으면 다음 2수
-    near_fever = fever_left == 0 and gauge is not None and \
-        gauge + max(n for _, _, n, _ in cand) >= GAUGE_MAX and depth > 1
     ranked = []
-    if near_fever and gauge is not None:
-        for act, h, n, u in cand:
-            v, ng, nf = _step(n, u, gauge, fever_left, penalty)
-            ranked.append(((v + _plan(h, ng, nf, depth - 1, penalty), v), act, n, u))
-    else:
-        mult = FEVER_MULT if fever_left > 0 else 1
-        for act, h, n, u in cand:
-            v = n * mult - penalty * u
-            ranked.append(((v, look(h, depth - 1, penalty) if depth > 1 else 0), act, n, u))
+    for act, h, n, u in cand:
+        nxt = max((n2 for _, _, n2, _ in moves(h)), default=0) if M > 1 else 0
+        ranked.append(((n, -u, nxt), act, n, u))
     ranked.sort(key=lambda x: x[0], reverse=True)
-    _, act, n, u = ranked[0]
+    (n, mu, nxt), act, n, u = ranked[0]
     decide.last_ranked = [(a, nn, uu) for _, a, nn, uu in ranked[:3]]
+    top = [r for r in ranked if r[0][0] == n]
+    if len(top) == 1:
+        why = '가장 많이 지우는 수'
+    elif len({r[0][1] for r in top}) > 1 and u == 0:
+        why = '지우는 개수가 같아서 아이템을 안 쓰는 수'
+    else:
+        why = f'지우는 개수가 같아서 다음 수({nxt}개)까지 보고 고름'
+    if fever:
+        why += ' (피버 5배)'
     return act, n, u, why
