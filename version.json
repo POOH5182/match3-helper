@@ -1,0 +1,15 @@
+{
+  "version": "1.1.0",
+  "files": [
+    "helper.py",
+    "solver.py",
+    "vision.py",
+    "updater.py",
+    "samples.json",
+    "version.json",
+    "사용법.txt",
+    "실행.bat",
+    "requirements.txt"
+  ],
+  "notes": "칸 위치 자동 맞춤, 테두리 깜빡임 해결, 검은 창 제거, 피버 게이지 반영"
+}
