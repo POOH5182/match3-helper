@@ -461,6 +461,7 @@ class App:
                 else:
                     row.append(self.reader.classify(cells[r][c]))
             board.append(row)
+        board = vision.fix_glow(board)
         clean = [[cells[r][c] for c in range(n)] for r in range(n)]
         for r, c in hl:
             if r < n and c < n:

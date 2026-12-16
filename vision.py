@@ -48,13 +48,20 @@ def is_bomb(cell):
 
 
 def is_glow(cell):
-    """무지개색(초록+분홍) 테두리로 빛나는 동물: 누르면 같은 동물이 전부 사라짐"""
+    """무지개색(초록+분홍) 테두리로 빛나는 동물: 누르면 같은 동물이 전부 사라짐
+    피버 때 빛과 헷갈리지 않게: 초록·분홍이 충분히 많고, 테두리 여러 방향에 고루 있어야 함"""
     a = np.asarray(cell.convert('RGB').resize((32, 32))).astype(int)
-    ring = np.ones((32, 32), bool); ring[7:25, 7:25] = False
     r, g, b = a[..., 0], a[..., 1], a[..., 2]
-    green = ((g > r + 25) & (g > b + 10) & (g > 140) & ring).sum() / ring.sum()
-    pink = ((r > 170) & (b > 150) & (g < r - 30) & (g < b - 20) & ring).sum() / ring.sum()
-    return green > 0.08 and pink > 0.06
+    green = (g > r + 25) & (g > b + 10) & (g > 140)
+    pink = (r > 170) & (b > 150) & (g < r - 30) & (g < b - 20)
+    sides = [(slice(0, 7), slice(0, 32)), (slice(25, 32), slice(0, 32)),
+             (slice(0, 32), slice(0, 7)), (slice(0, 32), slice(25, 32))]
+    ring = np.ones((32, 32), bool); ring[7:25, 7:25] = False
+    gr = (green & ring).sum() / ring.sum()
+    pk = (pink & ring).sum() / ring.sum()
+    g_sides = sum(green[ys, xs].mean() > 0.04 for ys, xs in sides)
+    p_sides = sum(pink[ys, xs].mean() > 0.02 for ys, xs in sides)
+    return gr > 0.10 and pk > 0.08 and g_sides >= 3 and p_sides >= 2
 
 
 class Reader:
@@ -92,7 +99,14 @@ class Reader:
     def read(self, img, n=7):
         cells = split_cells(img, n)
         board = [[self.classify(c) for c in row] for row in cells]
-        return board, is_fever(cells)
+        return fix_glow(board), is_fever(cells)
+
+
+def fix_glow(board):
+    """빛나는 동물이 한 판에 4개 넘게 보이면 피버 빛을 잘못 본 것 → 전부 일반 동물로"""
+    if sum(1 for row in board for a, s in row if s == '!') > 4:
+        return [[(a, None) if s == '!' else (a, s) for a, s in row] for row in board]
+    return board
 
 
 def is_fever(cells):
