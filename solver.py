@@ -27,7 +27,8 @@ def expand(g, cells):
     """터지는 칸 모으기. 아이템 효과 규칙:
     - 3개 맞추기/누르기로 터진 아이템 → 효과 나감
     - 폭탄 범위(3x3) 안의 아이템 → 효과 나감 (폭탄은 또 터지고, 화살표도 줄을 지움)
-    - 화살표 줄 안의 아이템 → 효과 없이 그냥 사라짐"""
+    - 화살표 줄 안의 화살표 → 효과 나감 (그 줄도 지움)
+    - 화살표 줄 안의 폭탄·빛나는 동물 → 효과 없이 그냥 사라짐"""
     R, C = len(g), len(g[0])
     gone = set()          # 사라지는 칸
     fired = set()         # 효과가 나간 아이템
@@ -54,7 +55,9 @@ def expand(g, cells):
             area = []; act = False
         for q in area:
             if 0 <= q[0] < R and 0 <= q[1] < C and q != p:
-                if act and q not in fired:
+                if s in '-|' and g[q[0]][q[1]][1] in ('-', '|') and q not in fired:
+                    todo.append((q, True))      # 화살표가 지나간 자리의 화살표는 효과 나감
+                elif act and q not in fired:
                     todo.append((q, True))
                 elif q not in gone:
                     todo.append((q, False))

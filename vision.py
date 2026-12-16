@@ -26,11 +26,13 @@ def feature(cell):
 
 
 def arrow_kind(cell):
-    """초록 화살표: '-' 가로 / '|' 세로 / None"""
+    """초록 화살표: '-' 가로 / '|' 세로 / None
+    (빛나는 동물의 초록 테두리와 헷갈리지 않게 가운데 부분만 봄)"""
     a = np.asarray(cell.convert('RGB')).astype(int)
     r, g, b = a[..., 0], a[..., 1], a[..., 2]
     m = (g > r + 40) & (g > b + 20)
-    if m.mean() < 0.05:
+    m[:6, :] = False; m[26:, :] = False; m[:, :4] = False; m[:, 28:] = False
+    if m.mean() < 0.04:
         return None
     ys, xs = np.nonzero(m)
     return '-' if xs.std() > ys.std() else '|'
@@ -43,6 +45,16 @@ def is_bomb(cell):
     tr = a[0:12, 18:32]; r, g, b = tr[..., 0], tr[..., 1], tr[..., 2]
     red = ((r > 170) & (g < 110) & (b < 110)).mean()
     return dark_blue and red > 0.10
+
+
+def is_glow(cell):
+    """무지개색(초록+분홍) 테두리로 빛나는 동물: 누르면 같은 동물이 전부 사라짐"""
+    a = np.asarray(cell.convert('RGB').resize((32, 32))).astype(int)
+    ring = np.ones((32, 32), bool); ring[7:25, 7:25] = False
+    r, g, b = a[..., 0], a[..., 1], a[..., 2]
+    green = ((g > r + 25) & (g > b + 10) & (g > 140) & ring).sum() / ring.sum()
+    pink = ((r > 170) & (b > 150) & (g < r - 30) & (g < b - 20) & ring).sum() / ring.sum()
+    return green > 0.08 and pink > 0.06
 
 
 class Reader:
@@ -62,13 +74,20 @@ class Reader:
             return (None, k)
         if is_bomb(cell):
             return (None, '*')
+        glow = is_glow(cell)
+        if glow and self.templates is not None:
+            # 빛나는 테두리 때문에 색이 섞이니, 가운데 부분만 기준 그림과 비교
+            a = np.asarray(cell.convert('RGB').resize((32, 32), Image.BILINEAR)).astype(np.float32) / 255
+            T = self.templates
+            d = ((a[9:23, 9:23] - T[:, 9:23, 9:23]) ** 2).mean((1, 2, 3))
+            return (['R', 'N', 'L', 'W', 'O'][int(d.argmin())], '!')
         x = (feature(cell) - self.mu) / self.sd
         d = ((self.Xn - x) ** 2).sum(1)
         idx = np.argsort(d)[:5]
-        if d[idx[0]] > self.limit:
+        if d[idx[0]] > self.limit and not glow:
             return ('?', None)          # 모르는 칸 (매치 계산에서 빠짐)
         vals, cnt = np.unique(self.Y[idx], return_counts=True)
-        return (str(vals[cnt.argmax()]), None)
+        return (str(vals[cnt.argmax()]), '!' if glow else None)
 
     def read(self, img, n=7):
         cells = split_cells(img, n)
