@@ -1,5 +1,5 @@
 """프로그램 안에서 새 버전 확인 + 내려받기"""
-import json, os, shutil, sys, tempfile, urllib.request
+import json, os, re, shutil, sys, tempfile, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -21,11 +21,26 @@ def _get(url):
         return r.read()
 
 
+def _fresh(base_url):
+    """raw.githubusercontent.com/주인/저장소/main/ 주소는 최대 5분 늦게 바뀔 수 있어서,
+    가장 최근 커밋 주소로 바꿔서 바로 최신 파일을 받음 (실패하면 원래 주소 그대로)"""
+    base = base_url.rstrip('/') + '/'
+    m = re.match(r'https://raw\.githubusercontent\.com/([^/]+)/([^/]+)/([^/]+)/$', base)
+    if not m:
+        return base
+    try:
+        owner, repo, branch = m.groups()
+        info = json.loads(_get(f'https://api.github.com/repos/{owner}/{repo}/commits/{branch}').decode('utf-8'))
+        return f'https://raw.githubusercontent.com/{owner}/{repo}/{info["sha"]}/'
+    except Exception:
+        return base
+
+
 def check(base_url):
     """새 버전이 있으면 (버전, 설명, 파일목록), 없으면 None"""
     if not base_url:
         return None
-    base = base_url.rstrip('/') + '/'
+    base = _fresh(base_url)
     info = json.loads(_get(base + 'version.json').decode('utf-8'))
     if _v(info['version']) > _v(local_version()):
         return info['version'], info.get('notes', ''), info['files']
@@ -34,7 +49,7 @@ def check(base_url):
 
 def install(base_url, files):
     """파일을 임시 폴더에 전부 받은 뒤, 전부 성공했을 때만 바꿔 넣음"""
-    base = base_url.rstrip('/') + '/'
+    base = _fresh(base_url)
     tmp = tempfile.mkdtemp(prefix='m3upd_')
     for f in files:
         if '/' in f or '\\' in f or f.startswith('.'):
