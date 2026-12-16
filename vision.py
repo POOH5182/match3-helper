@@ -53,6 +53,7 @@ class Reader:
         self.Xn = (self.X - self.mu) / self.sd
         # 같은 그림끼리의 보통 거리 → 이보다 많이 멀면 '모름'
         self.limit = float(d.get('limit', 1e9))
+        self.templates = np.array(d['templates'], dtype=np.float32) if 'templates' in d else None
 
     def classify(self, cell):
         k = arrow_kind(cell)
@@ -99,55 +100,6 @@ def board_text(board):
     return '\n'.join(out)
 
 
-def _fit_score(reader, img, box, n):
-    """이 위치로 칸을 나눴을 때 각 칸이 학습한 그림과 얼마나 닮았는지 (작을수록 좋음)"""
-    x0, y0, w, h = box
-    cw, ch = w / n, h / n
-    tot = 0.0
-    for r in range(n):
-        for c in range(n):
-            cell = img.crop((int(x0 + c*cw), int(y0 + r*ch), int(x0 + (c+1)*cw), int(y0 + (r+1)*ch))).resize((32, 32))
-            if arrow_kind(cell) or is_bomb(cell):
-                continue
-            x = (feature(cell) - reader.mu) / reader.sd
-            tot += min(float(((reader.Xn - x) ** 2).sum(1).min()), 400.0)
-    return tot
-
-
-def refine(reader, img, box, n=7):
-    """대충 잡은 영역(box: img 안 좌표 x,y,w,h)을 칸에 딱 맞게 자동 보정"""
-    best = list(map(float, box))
-    cur = _fit_score(reader, img, best, n)
-    cell = min(box[2], box[3]) / n
-    # 먼저 넓게: 위치·크기를 여러 조합으로 대충 훑기
-    base = best[:]
-    for ds in (-0.2, 0.0, 0.2):
-        for dx in (-0.3, -0.15, 0.0, 0.15, 0.3):
-            for dy in (-0.3, -0.15, 0.0, 0.15, 0.3):
-                cand = [base[0] + dx * cell, base[1] + dy * cell,
-                        base[2] + ds * cell, base[3] + ds * cell]
-                if cand[0] < 0 or cand[1] < 0 or cand[0] + cand[2] > img.width or cand[1] + cand[3] > img.height:
-                    continue
-                sc = _fit_score(reader, img, cand, n)
-                if sc < cur:
-                    cur, best = sc, cand
-    for step in (cell * 0.12, cell * 0.06, cell * 0.03, max(1.0, cell * 0.015)):
-        improved = True
-        while improved:
-            improved = False
-            for i in range(4):
-                for d in (-step, step):
-                    cand = best[:]; cand[i] += d
-                    if cand[2] < 50 or cand[3] < 50 or cand[0] < 0 or cand[1] < 0 \
-                            or cand[0] + cand[2] > img.width or cand[1] + cand[3] > img.height:
-                        continue
-                    s = _fit_score(reader, img, cand, n)
-                    if s < cur - 1e-6:
-                        cur, best, improved = s, cand, True
-    return tuple(int(round(v)) for v in best), cur
-
-
-
 GAUGE_MAX = 50
 
 
@@ -169,3 +121,100 @@ def read_gauge(img):
     start, end = bar[0], bar[-1]
     frac = (filled[-1] - start + 1) / (end - start + 1)
     return int(round(min(1.0, frac) * GAUGE_MAX))
+
+
+# ---------------- 판 위치 자동 찾기 (게임 창 전체에서) ----------------
+def small_templates(T32, s=16):
+    return np.array([np.asarray(Image.fromarray((t * 255).astype(np.uint8)).resize((s, s), Image.BILINEAR)).astype(np.float32) / 255 for t in T32])
+
+def coarse(img, T16, cmin, cmax, n=7, s=16, cap=0.06, step=2):
+    W, H = img.size; best = (1e9, None)
+    Ti = T16[:, 2:-2, 2:-2].reshape(len(T16), -1)
+    cell = cmin
+    while cell <= cmax:
+        f = s / cell; sw, sh = int(round(W * f)), int(round(H * f))
+        if sw >= n * s and sh >= n * s:
+            a = np.asarray(img.resize((sw, sh), Image.BILINEAR)).astype(np.float32) / 255
+            for oy in range(0, sh - n * s + 1, step):
+                for ox in range(0, sw - n * s + 1, step):
+                    b = a[oy:oy + n * s, ox:ox + n * s].reshape(n, s, n, s, 3).transpose(0, 2, 1, 3, 4)
+                    X = b[:, :, 2:-2, 2:-2].reshape(n * n, -1)
+                    d = ((X[:, None, :] - Ti[None]) ** 2).mean(2).min(1)
+                    sc = np.minimum(d, cap).sum()
+                    if sc < best[0]:
+                        best = (sc, (ox / f, oy / f, n * s / f, n * s / f))
+        cell *= 1.03
+    return best
+
+def cells_full(img, box, n=7, S=32):
+    x, y, w, h = box; cw, ch = w / n, h / n
+    return np.array([np.asarray(img.resize((S, S), Image.BILINEAR,
+            box=(x + c*cw, y + r*ch, x + (c+1)*cw, y + (r+1)*ch))).astype(np.float32) / 255
+            for r in range(n) for c in range(n)])
+
+def fscore(img, box, T, n=7, cap=0.06):
+    A = cells_full(img, box, n)[:, 2:-2, 2:-2]
+    d = ((A[:, None] - T[None, :, 2:-2, 2:-2]) ** 2).mean((2, 3, 4))
+    return np.minimum(d.min(1), cap).sum()
+
+def fine(img, box, T, n=7):
+    W, H = img.size
+    ok = lambda c: c[0] >= 0 and c[1] >= 0 and c[0] + c[2] <= W and c[1] + c[3] <= H and c[2] > 30 and c[3] > 30
+    best = list(box); cur = fscore(img, best, T, n) if ok(best) else 1e9; cell = box[2] / n
+    for st in (cell * 0.08, cell * 0.04, cell * 0.02, 0.5):
+        imp = True
+        while imp:
+            imp = False
+            for i in range(4):
+                for d in (-st, st):
+                    c = best[:]; c[i] += d
+                    if not ok(c): continue
+                    s = fscore(img, c, T, n)
+                    if s < cur - 1e-9: cur, best, imp = s, c, True
+    return best, cur
+
+def locate(img, T32, n=7):
+    W, H = img.size
+    T16 = small_templates(T32)
+    cmin = min(W, H) * 0.45 / n; cmax = min(W, H) * 1.0 / n
+    sc, box = coarse(img, T16, cmin, cmax, n)
+    if box is None:
+        return None, None
+    return fine(img, list(box), T32, n)
+
+def find_gauge(img, board):
+    """판 위쪽에서 긴 가로 막대(금색=찬 부분, 어두운색=빈 부분)를 찾기"""
+    bx, by, bw, bh = board
+    top = 0; bottom = int(by)
+    if bottom < 10:
+        return None
+    a = np.asarray(img.crop((0, top, img.width, bottom))).astype(int)
+    r, g, b = a[..., 0], a[..., 1], a[..., 2]
+    gold = (r > 140) & (g > 70) & (b < 110) & (r - b > 90)
+    dark = (r + g + b) / 3 < 75
+    m = gold | dark
+    best = None
+    for y in range(a.shape[0]):
+        row = m[y]
+        # 가장 긴 연속 구간
+        run = 0; mx = 0; end = 0
+        for x, v in enumerate(row):
+            run = run + 1 if v else 0
+            if run > mx: mx, end = run, x
+        if mx >= bw * 0.7 and gold[y].sum() > 0:
+            best = (best or []) + [(y, end - mx + 1, end)]
+    if not best:
+        return None
+    # 가장 아래쪽(판에 가까운) 막대 덩어리
+    ys = [t[0] for t in best]
+    groups = []; cur = [best[0]]
+    for t in best[1:]:
+        if t[0] == cur[-1][0] + 1: cur.append(t)
+        else: groups.append(cur); cur = [t]
+    groups.append(cur)
+    grp = max(groups, key=lambda gr: (len(gr) >= 4, gr[-1][0]))
+    if len(grp) < 4:
+        return None
+    y0, y1 = grp[0][0], grp[-1][0]
+    x0 = int(np.median([t[1] for t in grp])); x1 = int(np.median([t[2] for t in grp]))
+    return (x0, top + y0, x1 - x0 + 1, y1 - y0 + 1)

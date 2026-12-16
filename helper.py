@@ -186,7 +186,7 @@ class App:
     def build_ui(self):
         f = tk.Frame(self.root, padx=10, pady=8); f.pack()
         row = tk.Frame(f); row.pack(fill='x')
-        tk.Button(row, text='① 판 영역 지정', command=self.pick, width=14).pack(side='left')
+        tk.Button(row, text='① 게임 화면 지정', command=self.pick, width=15).pack(side='left')
         self.btn = tk.Button(row, text='② 시작', command=self.toggle, width=10, bg='#d8f5d8')
         self.btn.pack(side='left', padx=6)
         tk.Label(row, text='칸 수').pack(side='left')
@@ -195,7 +195,7 @@ class App:
         row2 = tk.Frame(f); row2.pack(fill='x', pady=(6, 0))
         tk.Button(row2, text='칸 위치 자동 맞춤', command=self.auto_align).pack(side='left')
         tk.Checkbutton(row2, text='격자 보기', variable=self.show_grid, command=self.redraw).pack(side='left', padx=6)
-        tk.Button(row2, text='피버 게이지 영역(선택)', command=self.pick_gauge).pack(side='left')
+        tk.Button(row2, text='게이지 직접 지정', command=self.pick_gauge).pack(side='left')
 
         tk.Label(f, text='방향키: 판 영역 이동 / Shift+방향키: 크기 조절', fg='#666', anchor='w').pack(fill='x')
 
@@ -214,7 +214,7 @@ class App:
         self.feverlbl.pack(side='right')
         self.update_moves()
 
-        self.status = tk.Label(f, text='판 영역을 먼저 지정하세요.' if not self.region else '시작을 누르세요.',
+        self.status = tk.Label(f, text='① 게임 화면 지정을 먼저 해주세요.' if not self.region else '시작을 누르세요.',
                                font=('맑은 고딕', 11, 'bold'), fg='#1a5', anchor='w', justify='left', wraplength=400)
         self.status.pack(fill='x')
         self.boardlbl = tk.Label(f, text='', font=('Consolas', 11), justify='left', anchor='w')
@@ -253,51 +253,94 @@ class App:
         self.set_region((x, y, w, h), f'영역 {x},{y} 크기 {w}x{h}')
 
     def pick(self):
+        """게임 창 전체를 대충 드래그 → 판 위치·피버 게이지를 자동으로 찾음"""
         was = self.running
         self.running = False
         self.highlight = []
         self.overlay.clear()
 
         def done(region):
-            self.set_region(region)
+            self.cfg['window'] = [int(v) for v in region]; save_config(self.cfg)
             self.auto_align(then_start=was)
-        self.root.after(100, lambda: RegionPicker(self.root, done))
+        self.root.after(100, lambda: RegionPicker(self.root, done,
+                        '게임 화면 전체를 드래그하세요. 판과 피버 게이지는 자동으로 찾아요  (취소: Esc)'))
+
+    def grab_box(self, box):
+        x, y, w, h = [int(v) for v in box]
+        shot = self.sct.grab({'left': x, 'top': y, 'width': w, 'height': h})
+        return Image.frombytes('RGB', shot.size, shot.bgra, 'raw', 'BGRX')
 
     def auto_align(self, then_start=False):
-        if not self.region:
-            messagebox.showinfo('안내', '먼저 ① 판 영역 지정을 해주세요.')
+        if self.reader.templates is None:
+            messagebox.showerror('안내', 'samples.json이 오래된 버전이에요. 업데이트 확인을 눌러주세요.')
             return
-        x, y, w, h = self.region
+        win = self.cfg.get('window')
+        if not win and not self.region:
+            messagebox.showinfo('안내', '먼저 ① 게임 화면 지정을 해주세요.')
+            return
         n = self.n.get()
-        pad = int(max(w, h) / n * 0.6)
-        mon = self.sct.monitors[0]
-        gx, gy = max(mon['left'], x - pad), max(mon['top'], y - pad)
-        gx2 = min(mon['left'] + mon['width'], x + w + pad)
-        gy2 = min(mon['top'] + mon['height'], y + h + pad)
         self.highlight = []
         self.overlay.clear()
         self.root.update()
-        shot = self.sct.grab({'left': gx, 'top': gy, 'width': gx2 - gx, 'height': gy2 - gy})
-        img = Image.frombytes('RGB', shot.size, shot.bgra, 'raw', 'BGRX')
-        self.status.config(text='칸 위치를 맞추는 중... (몇 초 걸려요)', fg='#36c')
+        if win:
+            wx, wy = win[0], win[1]
+            img = self.grab_box(win)
+            self.status.config(text='판 위치를 찾는 중... (5초 정도 걸려요)', fg='#36c')
+        else:
+            x, y, w, h = self.region
+            pad = int(max(w, h) / n * 0.5)
+            wx, wy = x - pad, y - pad
+            img = self.grab_box((wx, wy, w + 2 * pad, h + 2 * pad))
+            self.status.config(text='칸 위치를 맞추는 중...', fg='#36c')
 
         def work():
             try:
-                box, _ = vision.refine(self.reader, img, (x - gx, y - gy, w, h), n)
-                res = (box[0] + gx, box[1] + gy, box[2], box[3])
+                T = self.reader.templates
+                if win:
+                    box, _ = vision.locate(img, T, n)
+                else:
+                    box, _ = vision.fine(img, [self.region[0] - wx, self.region[1] - wy,
+                                               self.region[2], self.region[3]], T, n)
+                gauge = vision.find_gauge(img, box) if (win and box) else None
+                res = (box, gauge)
             except Exception as e:
                 res = e
             self.root.after(0, lambda: finish(res))
 
         def finish(res):
-            if isinstance(res, Exception):
-                self.status.config(text='자동 맞춤 실패: ' + str(res), fg='#c22')
-            else:
-                self.show_grid.set(True)
-                self.set_region(res, '칸 위치를 맞췄어요. 분홍 격자가 칸과 맞는지 보고, 맞으면 격자 보기를 끄세요.')
+            if isinstance(res, Exception) or not res[0]:
+                self.status.config(text='판을 못 찾았어요. 게임 화면이 보이는지 확인하고 다시 해주세요. '
+                                   + (str(res) if isinstance(res, Exception) else ''), fg='#c22')
+                return
+            box, gauge = res
+            if gauge:
+                self.gauge_region = (gauge[0] + wx, gauge[1] + wy, gauge[2], gauge[3])
+                self.cfg['gauge_region'] = list(self.gauge_region); save_config(self.cfg)
+            self.show_grid.set(True)
+            msg = '판 위치를 맞췄어요. 분홍 격자가 칸과 맞는지 보고 격자 보기를 끄세요.'
+            msg += ' (피버 게이지도 찾았어요)' if gauge else ''
+            self.set_region((round(box[0] + wx), round(box[1] + wy), round(box[2]), round(box[3])), msg)
             if then_start and not self.running:
                 self.toggle()
         threading.Thread(target=work, daemon=True).start()
+
+    def toggle(self):
+        if not self.region:
+            messagebox.showinfo('안내', '먼저 ① 게임 화면 지정을 해주세요.')
+            return
+        self.running = not self.running
+        self.btn.config(text='정지' if self.running else '② 시작', bg='#f5d8d8' if self.running else '#d8f5d8')
+        if self.running:
+            self.force_resolve()
+            self.tick()
+        else:
+            self.highlight = []
+            self.redraw()
+            self.status.config(text='정지됨')
+
+    def force_resolve(self):
+        self.solved = None
+        self.history = []
 
     def update_moves(self):
         self.movelbl.config(text=f'{self.moves_left.get()} / {solver.TOTAL_MOVES}')
@@ -327,24 +370,6 @@ class App:
             self.status.config(text='피버 게이지 영역 저장됨. 이제 게이지까지 생각해서 계산해요.', fg='#1a5')
         self.root.after(100, lambda: RegionPicker(self.root, done,
                         '피버 게이지 막대(채워지는 노란 줄)만 드래그하세요. 글자는 빼고요  (취소: Esc)'))
-
-    def toggle(self):
-        if not self.region:
-            messagebox.showinfo('안내', '먼저 ① 판 영역 지정을 해주세요.')
-            return
-        self.running = not self.running
-        self.btn.config(text='정지' if self.running else '② 시작', bg='#f5d8d8' if self.running else '#d8f5d8')
-        if self.running:
-            self.force_resolve()
-            self.tick()
-        else:
-            self.highlight = []
-            self.redraw()
-            self.status.config(text='정지됨')
-
-    def force_resolve(self):
-        self.solved = None
-        self.history = []
 
     # ---------- 반복: 캡처 → 읽기 → 계산 ----------
     def grab(self):
