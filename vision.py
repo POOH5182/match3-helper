@@ -54,6 +54,7 @@ class Reader:
         # 같은 그림끼리의 보통 거리 → 이보다 많이 멀면 '모름'
         self.limit = float(d.get('limit', 1e9))
         self.templates = np.array(d['templates'], dtype=np.float32) if 'templates' in d else None
+        self.digits = d.get('digits', {})
 
     def classify(self, cell):
         k = arrow_kind(cell)
@@ -218,3 +219,124 @@ def find_gauge(img, board):
     y0, y1 = grp[0][0], grp[-1][0]
     x0 = int(np.median([t[1] for t in grp])); x1 = int(np.median([t[2] for t in grp]))
     return (x0, top + y0, x1 - x0 + 1, y1 - y0 + 1)
+
+
+# ---------------- 남은 이동 횟수 읽기 (오른쪽 위 나무 동그라미 "48 / 50") ----------------
+
+def find_moves_box(img, board):
+    """판 오른쪽 위의 나무 동그라미 찾기 → 숫자 부분 영역"""
+    bx, by, bw, bh = board
+    x0 = int(bx + bw); y1 = int(by + bh * 0.5)
+    if x0 >= img.width - 10 or y1 < 10:
+        return None
+    a = np.asarray(img.crop((x0, 0, img.width, y1))).astype(int)
+    r, g, b = a[..., 0], a[..., 1], a[..., 2]
+    wood = (r > 180) & (g > 140) & (b > 70) & (b < 160) & (r - b > 60)
+    ys, xs = np.nonzero(wood)
+    if len(xs) < 200:
+        return None
+    # 가장 많이 모인 곳(동그라미) : 열/행 분포의 중심 주변
+    cx, cy = int(np.median(xs)), int(np.median(ys))
+    sel = (abs(xs - cx) < bw * 0.25) & (abs(ys - cy) < bw * 0.25)
+    xs, ys = xs[sel], ys[sel]
+    L, R, T, B = xs.min(), xs.max(), ys.min(), ys.max()
+    w, h = R - L, B - T
+    return (x0 + L + int(w * 0.04), T + int(h * 0.22), int(w * 0.92), int(h * 0.42))
+
+def glyphs(img):
+    """흰 글자만 뽑아서 글자 하나씩 자르기 → [(x0, x1, 이진그림)]"""
+    a = np.asarray(img.convert('RGB')).astype(int)
+    m = a.min(2) > 215
+    cols = m.sum(0) > 0
+    out = []; x = 0; W = m.shape[1]
+    while x < W:
+        if cols[x]:
+            s = x
+            while x < W and cols[x]: x += 1
+            sub = m[:, s:x]; ys = np.nonzero(sub.any(1))[0]
+            if len(ys) and (x - s) >= 2 and (ys[-1] - ys[0]) >= m.shape[0] * 0.3:
+                out.append((s, x, sub[ys[0]:ys[-1] + 1]))
+        x += 1
+    return out
+
+def norm(g, size=(12, 18)):
+    """글자 그림을 같은 크기로 맞추고 살짝 흐리게 (화면 크기가 달라도 비슷하게 보이도록)"""
+    from PIL import ImageFilter
+    im = Image.fromarray((g * 255).astype(np.uint8)).resize((size[0] * 3, size[1] * 3), Image.BILINEAR)
+    im = im.filter(ImageFilter.GaussianBlur(2)).resize(size, Image.BILINEAR)
+    return np.asarray(im).astype(np.float32) / 255
+
+def is_slash(g):
+    h, w = g.shape
+    ys, xs = np.nonzero(g)
+    if len(xs) < 5: return False
+    top = xs[ys < h * 0.3].mean() if (ys < h * 0.3).any() else 0
+    bot = xs[ys > h * 0.7].mean() if (ys > h * 0.7).any() else 0
+    return top - bot > w * 0.35
+
+
+class MovesReader:
+    """숫자 모양을 스스로 배우는 숫자 읽기.
+    처음엔 5와 0만 알고, 프로그램이 센 횟수와 화면 숫자를 맞춰 보며 나머지를 배움"""
+    LEARN = os.path.join(HERE, 'digits.json')
+
+    def __init__(self, seed=None):
+        self.T = {}
+        for src in (seed or {}), self._load():
+            for k, v in src.items():
+                self.T.setdefault(k, []).extend(np.array(x, dtype=np.float32) for x in v)
+
+    def _load(self):
+        try:
+            return json.load(open(self.LEARN, encoding='utf-8'))
+        except Exception:
+            return {}
+
+    def _save(self):
+        try:
+            json.dump({k: [np.round(x, 2).tolist() for x in v[-6:]] for k, v in self.T.items()},
+                      open(self.LEARN, 'w', encoding='utf-8'))
+        except Exception:
+            pass
+
+    def _which(self, g):
+        x = norm(g); best = (1e9, None)
+        for k, v in self.T.items():
+            for t in v:
+                d = float(((x - t) ** 2).mean())
+                if d < best[0]:
+                    best = (d, k)
+        return best[1] if best[0] < 0.03 else None
+
+    def split(self, img):
+        gs = glyphs(img)
+        idx = [i for i, (_, _, g) in enumerate(gs) if is_slash(g)]
+        if not idx:
+            return None, None
+        i = idx[0]
+        return [g for _, _, g in gs[:i]], [g for _, _, g in gs[i + 1:]]
+
+    def read(self, img):
+        """(남은 횟수, 전체 횟수) — 모르는 글자가 있으면 None"""
+        left, right = self.split(img)
+        if not left:
+            return None, None, left
+
+        def num(gl):
+            ds = [self._which(g) for g in gl]
+            return int(''.join(ds)) if gl and all(ds) else None
+        return num(left), num(right or []), left
+
+    def learn(self, left, value):
+        s = str(value)
+        if not left or len(left) != len(s):
+            return False
+        for g, ch in zip(left, s):
+            known = self._which(g)
+            if known is not None and known != ch:
+                return False         # 아는 글자와 안 맞으면 배우지 않음
+        for g, ch in zip(left, s):
+            if self._which(g) is None:
+                self.T.setdefault(ch, []).append(norm(g))
+        self._save()
+        return True

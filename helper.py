@@ -160,6 +160,7 @@ class App:
         self.root.resizable(False, False)
         self.reader = vision.Reader()
         self.overlay = Overlay(self.root)
+        self.movesr = vision.MovesReader(self.reader.digits)
         self.sct = MSS()
         self.running = False
         self.history = []          # 최근 읽은 판들 (깜빡임 걸러내기)
@@ -169,6 +170,10 @@ class App:
         self.fever_left = 0
         self.prev_fever = False
         self.last_counted = None   # 마지막으로 '수를 뒀다'고 센 판
+        self.moves_region = tuple(self.cfg['moves_region']) if self.cfg.get('moves_region') else None
+        self.moves_src = '셈'      # '화면'(숫자를 읽음) 또는 '셈'(직접 셈)
+        self.counted = 0           # 지금까지 센 수
+        self.last_read = None      # (화면에서 읽은 값, 그때까지 센 수)
         self.gauge = None
         self.gauge_region = tuple(self.cfg['gauge_region']) if self.cfg.get('gauge_region') else None
         self.region = tuple(self.cfg['region']) if self.cfg.get('region') else None
@@ -207,6 +212,8 @@ class App:
         tk.Label(mv, text='남은 이동', font=('맑은 고딕', 11)).pack(side='left')
         self.movelbl = tk.Label(mv, text='', font=('맑은 고딕', 20, 'bold'), fg='#d33', width=7)
         self.movelbl.pack(side='left')
+        self.srclbl = tk.Label(mv, text='', fg='#888', font=('맑은 고딕', 8))
+        self.srclbl.pack(side='left', padx=(0, 6))
         tk.Button(mv, text='－1', width=3, command=lambda: self.add_moves(-1)).pack(side='left')
         tk.Button(mv, text='＋1', width=3, command=lambda: self.add_moves(1)).pack(side='left', padx=(2, 8))
         tk.Button(mv, text='새 게임(50)', command=self.new_game).pack(side='left')
@@ -302,7 +309,8 @@ class App:
                     box, _ = vision.fine(img, [self.region[0] - wx, self.region[1] - wy,
                                                self.region[2], self.region[3]], T, n)
                 gauge = vision.find_gauge(img, box) if (win and box) else None
-                res = (box, gauge)
+                mvb = vision.find_moves_box(img, box) if (win and box) else None
+                res = (box, gauge, mvb)
             except Exception as e:
                 res = e
             self.root.after(0, lambda: finish(res))
@@ -312,13 +320,17 @@ class App:
                 self.status.config(text='판을 못 찾았어요. 게임 화면이 보이는지 확인하고 다시 해주세요. '
                                    + (str(res) if isinstance(res, Exception) else ''), fg='#c22')
                 return
-            box, gauge = res
+            box, gauge, mvb = res
+            if mvb:
+                self.moves_region = (int(mvb[0] + wx), int(mvb[1] + wy), int(mvb[2]), int(mvb[3]))
+                self.cfg['moves_region'] = list(self.moves_region); save_config(self.cfg)
             if gauge:
                 self.gauge_region = (gauge[0] + wx, gauge[1] + wy, gauge[2], gauge[3])
                 self.cfg['gauge_region'] = list(self.gauge_region); save_config(self.cfg)
             self.show_grid.set(True)
             msg = '판 위치를 맞췄어요. 분홍 격자가 칸과 맞는지 보고 격자 보기를 끄세요.'
-            msg += ' (피버 게이지도 찾았어요)' if gauge else ''
+            found = [t for t, ok in (('피버 게이지', gauge), ('남은 횟수', mvb)) if ok]
+            msg += f" ({', '.join(found)}도 찾았어요)" if found else ''
             self.set_region((round(box[0] + wx), round(box[1] + wy), round(box[2]), round(box[3])), msg)
             if then_start and not self.running:
                 self.toggle()
@@ -342,8 +354,29 @@ class App:
         self.solved = None
         self.history = []
 
+    def read_moves(self):
+        """오른쪽 위 '48 / 50' 읽기. 모르는 숫자는 센 횟수로 배움"""
+        try:
+            val, total, left = self.movesr.read(self.grab_box(self.moves_region))
+        except Exception:
+            return
+        if val is not None and 0 <= val <= solver.TOTAL_MOVES:
+            if val != self.moves_left.get():
+                if val > self.moves_left.get() + 3:      # 크게 늘었으면 새 게임
+                    self.fever_left = 0
+                self.moves_left.set(val)
+                self.force_resolve()
+            self.moves_src = '화면'
+            self.last_read = (val, self.counted)
+        elif left and self.last_read:
+            k = self.counted - self.last_read[1]
+            if 1 <= k <= 2 and self.moves_left.get() == self.last_read[0] - k:
+                if self.movesr.learn(left, self.moves_left.get()):
+                    self.last_read = (self.moves_left.get(), self.counted)
+
     def update_moves(self):
         self.movelbl.config(text=f'{self.moves_left.get()} / {solver.TOTAL_MOVES}')
+        self.srclbl.config(text='화면에서 읽음' if self.moves_src == '화면' else '직접 셈')
         info = []
         if self.fever_left:
             info.append(f'피버 {self.fever_left}회 남음')
@@ -432,8 +465,12 @@ class App:
             elif sum(smooth[r][c] != self.last_counted[r][c] for r in range(n) for c in range(n)) >= 3:
                 self.last_counted = smooth
                 self.moves_left.set(max(0, self.moves_left.get() - 1))
+                self.counted += 1
+                self.moves_src = '셈'
                 if self.prev_fever and self.fever_left > 1:
                     self.fever_left -= 1          # 피버 중에 둔 수
+        if self.moves_region and len(self.history) == 5 and calm(5):
+            self.read_moves()
         if fever and not self.prev_fever:
             self.fever_left = solver.FEVER_MOVES
         if not fever:
