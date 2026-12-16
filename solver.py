@@ -219,15 +219,19 @@ def _best_sum(g, depth, width=5):
 
 
 def _decide_fever(cand, fever_left, M):
-    """피버 기준: 남은 피버 횟수 동안 지우는 합계가 가장 큰 수 (아이템 아끼지 않음)
-    합계가 같으면 이번 수에 더 많이 지우는 수"""
-    k = max(1, min(fever_left if fever_left > 0 else FEVER_MOVES, M, 3))   # 계산 시간 때문에 최대 3수
+    """피버 기준 (5배): 아이템을 아끼지 않음
+    1) 이번 수에 가장 많이 지우는 수
+    2) 같으면 남은 피버 동안 더 많이 지울 수 있는 수"""
+    k = max(1, min(fever_left if fever_left > 0 else FEVER_MOVES, M, 3))
     ranked = []
     for act, h, n, u in cand:
-        total = n + _best_sum(h, k - 1)
-        ranked.append(((total, n), act, n, u))
+        later = _best_sum(h, k - 1) if k > 1 else 0
+        ranked.append(((n, later), act, n, u))
     ranked.sort(key=lambda x: x[0], reverse=True)
-    (total, _), act, n, u = ranked[0]
+    (n0, later), act, n, u = ranked[0]
     decide.last_ranked = [(a, nn, uu) for _, a, nn, uu in ranked[:3]]
-    why = f'피버 5배: 남은 피버 {k}수 동안 합계 {total}개가 가장 많은 수' if k > 1 else '피버 마지막 수: 가장 많이 지우는 수'
+    tied = sum(1 for r in ranked if r[0][0] == n0) > 1
+    why = '피버 5배: 가장 많이 지우는 수 (아이템도 씀)'
+    if tied and k > 1:
+        why += f' / 같은 개수 중 남은 피버에 {later}개 더 지울 수 있는 수'
     return act, n, u, why
