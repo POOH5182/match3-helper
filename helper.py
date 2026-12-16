@@ -224,12 +224,15 @@ class App:
         self.status = tk.Label(f, text='① 게임 화면 지정을 먼저 해주세요.' if not self.region else '시작을 누르세요.',
                                font=('맑은 고딕', 11, 'bold'), fg='#1a5', anchor='w', justify='left', wraplength=400)
         self.status.pack(fill='x')
+        self.candlbl = tk.Label(f, text='', font=('맑은 고딕', 9), fg='#555', justify='left', anchor='w')
+        self.candlbl.pack(fill='x')
         self.boardlbl = tk.Label(f, text='', font=('Consolas', 11), justify='left', anchor='w')
         self.boardlbl.pack(fill='x', pady=4)
 
         bottom = tk.Frame(f); bottom.pack(fill='x')
         tk.Button(bottom, text='업데이트 확인', command=self.check_update).pack(side='left')
         tk.Button(bottom, text='업데이트 주소', command=self.set_update_url).pack(side='left', padx=6)
+        tk.Button(bottom, text='지금 화면 저장', command=self.save_report).pack(side='left')
         tk.Label(bottom, text='초록 2칸=바꾸기  노랑 1칸=누르기', fg='#666').pack(side='right')
 
     def grid_changed(self):
@@ -374,6 +377,31 @@ class App:
                 if self.movesr.learn(left, self.moves_left.get()):
                     self.last_read = (self.moves_left.get(), self.counted)
 
+    @staticmethod
+    def act_text(a):
+        if a[0] == 'tap':
+            return f'{a[1][0]+1}줄{a[1][1]+1}칸 누르기'
+        (r, c), (r2, c2) = a[1], a[2]
+        return f"{r+1}줄{c+1}칸{'→' if c2 > c else '↓'}"
+
+    def save_report(self):
+        """추천이 이상할 때: 지금 화면 + 읽은 판 + 후보를 저장 (저한테 보내주시면 고칠 수 있어요)"""
+        import time
+        folder = os.path.join(HERE, 'reports'); os.makedirs(folder, exist_ok=True)
+        stamp = time.strftime('%Y%m%d_%H%M%S')
+        try:
+            box = self.cfg.get('window') or self.region
+            self.grab_box(box).save(os.path.join(folder, f'{stamp}.png'))
+            with open(os.path.join(folder, f'{stamp}.txt'), 'w', encoding='utf-8') as fp:
+                fp.write(f'버전 {updater.local_version()}\n남은 이동 {self.moves_left.get()} ({self.moves_src})\n')
+                fp.write(f'게이지 {self.gauge}  피버 남은 {self.fever_left}\n추천: {getattr(self, "last_msg", "")}\n')
+                fp.write(self.candlbl.cget('text') + '\n\n읽은 판:\n' + self.boardlbl.cget('text') + '\n')
+            self.status.config(text=f'저장했어요: reports 폴더의 {stamp}.png / .txt', fg='#36c')
+            if WIN:
+                os.startfile(folder)
+        except Exception as e:
+            self.status.config(text='저장 실패: ' + str(e), fg='#c22')
+
     def update_moves(self):
         self.movelbl.config(text=f'{self.moves_left.get()} / {solver.TOTAL_MOVES}')
         self.srclbl.config(text='화면에서 읽음' if self.moves_src == '화면' else '직접 셈')
@@ -504,6 +532,7 @@ class App:
         g = [[solver.EMPTY if a == '?' else (a, s) for a, s in row] for row in board]
         try:
             res = None if moves_left <= 0 else solver.decide(g, gauge, fever, fever_left, moves_left)
+            self.last_cands = list(getattr(solver.decide, 'last_ranked', []))
         except Exception as e:
             res = e
         self.root.after(0, lambda: self.show_result(res, n, fever, unknown, moves_left))
@@ -534,6 +563,9 @@ class App:
             msg = f'[{label}] {r+1}줄 {c+1}칸 ↔ {d} 칸 바꾸기 → {cnt}개'
         self.redraw()
         self.status.config(text=msg + warn + '\n' + why, fg='#1a5' if not unknown else '#c60')
+        self.candlbl.config(text='후보: ' + '   '.join(f'{i+1}) {self.act_text(a)} {k}개' for i, (a, k, _) in
+                                                    enumerate(getattr(self, 'last_cands', []))))
+        self.last_msg = msg + ' / ' + why
 
     # ---------- 업데이트 ----------
     def set_update_url(self):

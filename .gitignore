@@ -2,3 +2,4 @@ config.json
 backup/
 __pycache__/
 digits.json
+reports/

@@ -27,8 +27,7 @@ def expand(g, cells):
     """터지는 칸 모으기. 아이템 효과 규칙:
     - 3개 맞추기/누르기로 터진 아이템 → 효과 나감
     - 폭탄 범위(3x3) 안의 아이템 → 효과 나감 (폭탄은 또 터지고, 화살표도 줄을 지움)
-    - 화살표 줄 안의 화살표 → 효과 나감 (그 줄도 지움)
-    - 화살표 줄 안의 폭탄·빛나는 동물 → 효과 없이 그냥 사라짐"""
+    - 화살표 줄 안의 아이템 → 효과 나감 (화살표는 그 줄, 폭탄은 3x3)"""
     R, C = len(g), len(g[0])
     gone = set()          # 사라지는 칸
     fired = set()         # 효과가 나간 아이템
@@ -55,9 +54,7 @@ def expand(g, cells):
             area = []; act = False
         for q in area:
             if 0 <= q[0] < R and 0 <= q[1] < C and q != p:
-                if s in '-|' and g[q[0]][q[1]][1] in ('-', '|') and q not in fired:
-                    todo.append((q, True))      # 화살표가 지나간 자리의 화살표는 효과 나감
-                elif act and q not in fired:
+                if q not in fired:
                     todo.append((q, True))
                 elif q not in gone:
                     todo.append((q, False))
@@ -216,22 +213,23 @@ def decide(g, gauge=None, fever=False, fever_left=0, moves_left=None):
         else:
             penalty, why = SAVE_PENALTY, '아이템은 피버 때까지 아낌'
 
-    # 2) 어떤 수가 좋은지
+    # 2) 어떤 수가 좋은지 (점수 높은 순으로 전부 정렬)
     depth = max(1, min(3, M))
-    near_fever = fever_left > 0 or (gauge is not None and
-                                    gauge + depth * max(n for _, _, n, _ in cand) >= GAUGE_MAX)
+    # 이번 수로 게이지가 찰 수 있을 때만 3수 합계로 비교 (다음 수부터 5배)
+    # 그 밖에는: 이번 수 점수가 1순위, 같으면 다음 2수
+    near_fever = fever_left == 0 and gauge is not None and \
+        gauge + max(n for _, _, n, _ in cand) >= GAUGE_MAX and depth > 1
+    ranked = []
     if near_fever and gauge is not None:
-        res = []
         for act, h, n, u in cand:
             v, ng, nf = _step(n, u, gauge, fever_left, penalty)
-            res.append((v + _plan(h, ng, nf, depth - 1, penalty), v, act, n, u))
-        res.sort(key=lambda x: (x[0], x[1]), reverse=True)
-        _, _, act, n, u = res[0]
+            ranked.append(((v + _plan(h, ng, nf, depth - 1, penalty), v), act, n, u))
     else:
         mult = FEVER_MULT if fever_left > 0 else 1
-        top = max(n * mult - penalty * u for _, _, n, u in cand)
-        tied = [x for x in cand if x[2] * mult - penalty * x[3] == top]
-        if len(tied) > 1 and depth > 1:
-            tied.sort(key=lambda x: look(x[1], depth - 1, penalty), reverse=True)
-        act, _, n, u = tied[0]
+        for act, h, n, u in cand:
+            v = n * mult - penalty * u
+            ranked.append(((v, look(h, depth - 1, penalty) if depth > 1 else 0), act, n, u))
+    ranked.sort(key=lambda x: x[0], reverse=True)
+    _, act, n, u = ranked[0]
+    decide.last_ranked = [(a, nn, uu) for _, a, nn, uu in ranked[:3]]
     return act, n, u, why
