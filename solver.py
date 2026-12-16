@@ -189,6 +189,8 @@ def decide(g, gauge=None, fever=False, fever_left=0, moves_left=None):
     if not cand:
         return None
     M = moves_left if moves_left is not None else 99
+    if fever:
+        return _decide_fever(cand, fever_left, M)
     ranked = []
     for act, h, n, u in cand:
         nxt = max((n2 for _, _, n2, _ in moves(h)), default=0) if M > 1 else 0
@@ -205,4 +207,27 @@ def decide(g, gauge=None, fever=False, fever_left=0, moves_left=None):
         why = f'지우는 개수가 같아서 다음 수({nxt}개)까지 보고 고름'
     if fever:
         why += ' (피버 5배)'
+    return act, n, u, why
+
+
+def _best_sum(g, depth, width=5):
+    """보이는 블록만으로 앞으로 depth수 동안 지울 수 있는 최대 합계"""
+    if depth <= 0:
+        return 0
+    cand = sorted(moves(g), key=lambda x: x[2], reverse=True)[:width]
+    return max((n + _best_sum(h, depth - 1, width) for _, h, n, _ in cand), default=0)
+
+
+def _decide_fever(cand, fever_left, M):
+    """피버 기준: 남은 피버 횟수 동안 지우는 합계가 가장 큰 수 (아이템 아끼지 않음)
+    합계가 같으면 이번 수에 더 많이 지우는 수"""
+    k = max(1, min(fever_left if fever_left > 0 else FEVER_MOVES, M, 3))   # 계산 시간 때문에 최대 3수
+    ranked = []
+    for act, h, n, u in cand:
+        total = n + _best_sum(h, k - 1)
+        ranked.append(((total, n), act, n, u))
+    ranked.sort(key=lambda x: x[0], reverse=True)
+    (total, _), act, n, u = ranked[0]
+    decide.last_ranked = [(a, nn, uu) for _, a, nn, uu in ranked[:3]]
+    why = f'피버 5배: 남은 피버 {k}수 동안 합계 {total}개가 가장 많은 수' if k > 1 else '피버 마지막 수: 가장 많이 지우는 수'
     return act, n, u, why
