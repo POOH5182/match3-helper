@@ -168,12 +168,14 @@ class App:
         self.solving = False
         self.fever_left = 0
         self.prev_fever = False
+        self.last_counted = None   # 마지막으로 '수를 뒀다'고 센 판
         self.gauge = None
         self.gauge_region = tuple(self.cfg['gauge_region']) if self.cfg.get('gauge_region') else None
         self.region = tuple(self.cfg['region']) if self.cfg.get('region') else None
         self.n = tk.IntVar(value=self.cfg.get('grid', 7))
         self.mode = tk.StringVar(value='auto')
         self.show_grid = tk.BooleanVar(value=False)
+        self.moves_left = tk.IntVar(value=solver.TOTAL_MOVES)
         self.build_ui()
         if self.region:
             self.overlay.place(self.region)
@@ -200,6 +202,17 @@ class App:
         m = tk.LabelFrame(f, text='모드', padx=6, pady=2); m.pack(fill='x', pady=6)
         for val, txt in (('auto', '자동(피버 감지)'), ('normal', '평소'), ('fever', '피버'), ('last', '마지막 기회')):
             tk.Radiobutton(m, text=txt, value=val, variable=self.mode, command=self.force_resolve).pack(side='left')
+
+        mv = tk.Frame(f, bd=1, relief='groove', padx=6, pady=4); mv.pack(fill='x', pady=(0, 6))
+        tk.Label(mv, text='남은 이동', font=('맑은 고딕', 11)).pack(side='left')
+        self.movelbl = tk.Label(mv, text='', font=('맑은 고딕', 20, 'bold'), fg='#d33', width=7)
+        self.movelbl.pack(side='left')
+        tk.Button(mv, text='－1', width=3, command=lambda: self.add_moves(-1)).pack(side='left')
+        tk.Button(mv, text='＋1', width=3, command=lambda: self.add_moves(1)).pack(side='left', padx=(2, 8))
+        tk.Button(mv, text='새 게임(50)', command=self.new_game).pack(side='left')
+        self.feverlbl = tk.Label(mv, text='', font=('맑은 고딕', 10, 'bold'), fg='#e70')
+        self.feverlbl.pack(side='right')
+        self.update_moves()
 
         self.status = tk.Label(f, text='판 영역을 먼저 지정하세요.' if not self.region else '시작을 누르세요.',
                                font=('맑은 고딕', 11, 'bold'), fg='#1a5', anchor='w', justify='left', wraplength=400)
@@ -286,6 +299,26 @@ class App:
                 self.toggle()
         threading.Thread(target=work, daemon=True).start()
 
+    def update_moves(self):
+        self.movelbl.config(text=f'{self.moves_left.get()} / {solver.TOTAL_MOVES}')
+        info = []
+        if self.fever_left:
+            info.append(f'피버 {self.fever_left}회 남음')
+        if self.gauge is not None and not self.fever_left:
+            info.append(f'게이지 {self.gauge}/{solver.GAUGE_MAX}')
+        self.feverlbl.config(text='  '.join(info))
+
+    def add_moves(self, d):
+        self.moves_left.set(max(0, min(solver.TOTAL_MOVES, self.moves_left.get() + d)))
+        self.update_moves(); self.force_resolve()
+
+    def new_game(self):
+        self.moves_left.set(solver.TOTAL_MOVES)
+        self.fever_left = 0
+        self.last_counted = None
+        self.update_moves(); self.force_resolve()
+        self.status.config(text='새 게임: 남은 이동 50번으로 맞췄어요.', fg='#1a5')
+
     def pick_gauge(self):
         def done(region):
             self.gauge_region = tuple(int(v) for v in region)
@@ -351,12 +384,6 @@ class App:
             gx, gy, gw, gh = self.gauge_region
             sh = self.sct.grab({'left': gx, 'top': gy, 'width': gw, 'height': gh})
             self.gauge = vision.read_gauge(Image.frombytes('RGB', sh.size, sh.bgra, 'raw', 'BGRX'))
-        if fever and not self.prev_fever:
-            self.fever_left = solver.FEVER_MOVES
-        if not fever:
-            self.fever_left = 0
-        self.prev_fever = fever
-
         # 최근 5번 중 가장 많이 나온 값으로 (캐릭터 움직임 때문에 생기는 깜빡임 제거)
         self.history = (self.history + [board])[-5:]
         if len(self.history) < 3:
@@ -368,8 +395,26 @@ class App:
                 vals = [b[r][c] for b in self.history]
                 row.append(max(set(vals), key=vals.count))
             smooth.append(row)
-        settled = all(sum(b[r][c] != smooth[r][c] for r in range(n) for c in range(n)) <= 1
-                      for b in self.history[-3:])
+        def calm(k):
+            return all(sum(b[r][c] != smooth[r][c] for r in range(n) for c in range(n)) <= 1
+                       for b in self.history[-k:])
+        settled = calm(3)
+
+        # 수를 뒀는지 세기: 판이 0.7초 넘게 멈춘 상태에서, 지난번 센 판과 3칸 이상 다르면 1번
+        if len(self.history) == 5 and calm(5):
+            if self.last_counted is None:
+                self.last_counted = smooth
+            elif sum(smooth[r][c] != self.last_counted[r][c] for r in range(n) for c in range(n)) >= 3:
+                self.last_counted = smooth
+                self.moves_left.set(max(0, self.moves_left.get() - 1))
+                if self.prev_fever and self.fever_left > 1:
+                    self.fever_left -= 1          # 피버 중에 둔 수
+        if fever and not self.prev_fever:
+            self.fever_left = solver.FEVER_MOVES
+        if not fever:
+            self.fever_left = 0
+        self.prev_fever = fever
+        self.update_moves()
 
         if self.solved is not None:
             diff = sum(smooth[r][c] != self.solved[r][c] for r in range(n) for c in range(n))
@@ -377,62 +422,56 @@ class App:
                 # 블록이 크게 바뀜(수를 둠) → 테두리 지우고 멈출 때까지 기다림
                 self.highlight = []
                 self.redraw()
-                if self.fever_left > 1:
-                    self.fever_left -= 1
             if diff == 0:
                 return
         if settled and not self.solving and smooth != self.solved:
-            mode = self.mode.get()
-            if mode == 'auto':
-                mode = 'fever' if fever else 'normal'
             self.solving = True
             self.solved = smooth
             self.boardlbl.config(text=vision.board_text(smooth))
-            gauge = self.gauge if self.mode.get() in ('auto', 'last') else None
-            fl = self.fever_left if fever else 0
-            threading.Thread(target=self.solve, args=(smooth, n, mode, gauge, fl), daemon=True).start()
+            mode = self.mode.get()
+            if mode == 'normal':
+                fever = False
+            elif mode == 'fever':
+                fever = True
+            ml = 1 if mode == 'last' else self.moves_left.get()
+            args = (smooth, n, self.gauge, fever, self.fever_left if fever else 0, ml)
+            threading.Thread(target=self.solve, args=args, daemon=True).start()
 
-    def solve(self, board, n, mode, gauge=None, fever_left=0):
+    def solve(self, board, n, gauge, fever, fever_left, moves_left):
         unknown = sum(1 for row in board for a, s in row if a == '?')
         g = [[solver.EMPTY if a == '?' else (a, s) for a, s in row] for row in board]
         try:
-            if gauge is not None:
-                res = solver.best_move_fever(g, gauge, fever_left, last=(mode == 'last'))
-            else:
-                res = solver.best_move(g, mode)
+            res = None if moves_left <= 0 else solver.decide(g, gauge, fever, fever_left, moves_left)
         except Exception as e:
             res = e
-        info = ''
-        if gauge is not None:
-            info = f' (피버 {fever_left}회 남음)' if fever_left else f' (게이지 {gauge}/{solver.GAUGE_MAX})'
-        elif mode == 'fever' and fever_left:
-            info = f' (피버 {fever_left}회 남음)'
-        self.root.after(0, lambda: self.show_result(res, n, mode, unknown, info))
+        self.root.after(0, lambda: self.show_result(res, n, fever, unknown, moves_left))
 
-    def show_result(self, res, n, mode, unknown, info=''):
+    def show_result(self, res, n, fever, unknown, moves_left):
         self.solving = False
         if not self.running:
             return
-        label = {'normal': '평소', 'fever': '피버(5배)', 'last': '마지막'}[mode] + info
+        label = '피버 5배' if fever else '평소'
         warn = f'  ※ 못 읽은 칸 {unknown}개' if unknown else ''
         if isinstance(res, Exception):
             self.status.config(text='계산 오류: ' + str(res), fg='#c22'); return
         if not res:
             self.highlight = []
             self.redraw()
-            self.status.config(text=f'[{label}] 둘 수 있는 수가 안 보여요.' + warn, fg='#c60'); return
-        act, cnt, used = res
+            text = '이동 횟수를 다 썼어요. 새 게임이면 [새 게임(50)]을 누르세요.' if moves_left <= 0 \
+                else f'[{label}] 둘 수 있는 수가 안 보여요.'
+            self.status.config(text=text + warn, fg='#c60'); return
+        act, cnt, used, why = res
         if act[0] == 'tap':
             r, c = act[1]
             self.highlight = [act[1]]
-            msg = f'[{label}] {r+1}줄 {c+1}칸 특수 블록 누르기 → {cnt}개'
+            msg = f'[{label}] {r+1}줄 {c+1}칸 아이템 누르기 → {cnt}개'
         else:
             (r, c), (r2, c2) = act[1], act[2]
             self.highlight = [act[1], act[2]]
             d = '오른쪽' if c2 > c else '아래'
             msg = f'[{label}] {r+1}줄 {c+1}칸 ↔ {d} 칸 바꾸기 → {cnt}개'
         self.redraw()
-        self.status.config(text=msg + warn, fg='#1a5' if not unknown else '#c60')
+        self.status.config(text=msg + warn + '\n' + why, fg='#1a5' if not unknown else '#c60')
 
     # ---------- 업데이트 ----------
     def set_update_url(self):
